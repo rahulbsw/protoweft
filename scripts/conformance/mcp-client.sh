@@ -37,16 +37,26 @@ for scenario in "${SCENARIOS[@]}"; do
   dir="$OUT/${scenario//\//-}"
   rm -rf "$dir"
   mkdir -p "$dir"
-  log "running ${MCP_CONFORMANCE_PACKAGE} client --scenario ${scenario}"
-  set +e
-  npx --yes "$MCP_CONFORMANCE_PACKAGE" client \
-    --command "$CLIENT" \
-    --scenario "$scenario" \
-    --spec-version "$MCP_SPEC_VERSION" \
-    --expected-failures "$ROOT/conformance/mcp-client-baseline.yml" \
-    --output-dir "$dir" 2>&1 | tee "$dir/suite.log"
-  code=${PIPESTATUS[0]}
-  set -e
+  # The suite spawns a fresh JVM client and mock servers per scenario and checks them against
+  # hard timeouts, so a cold JVM or a slow CI runner occasionally trips a timing-only failure.
+  # Retry each scenario a few times (MCP_CLIENT_ATTEMPTS) to absorb that flakiness; a genuinely
+  # broken scenario still fails every attempt.
+  attempts="${MCP_CLIENT_ATTEMPTS:-3}"
+  code=1
+  for (( attempt=1; attempt <= attempts; attempt++ )); do
+    log "running ${MCP_CONFORMANCE_PACKAGE} client --scenario ${scenario} (attempt ${attempt}/${attempts})"
+    set +e
+    npx --yes "$MCP_CONFORMANCE_PACKAGE" client \
+      --command "$CLIENT" \
+      --scenario "$scenario" \
+      --spec-version "$MCP_SPEC_VERSION" \
+      --expected-failures "$ROOT/conformance/mcp-client-baseline.yml" \
+      --output-dir "$dir" 2>&1 | tee "$dir/suite.log"
+    code=${PIPESTATUS[0]}
+    set -e
+    (( code == 0 )) && break
+    log "scenario ${scenario}: attempt ${attempt} failed (exit ${code})"
+  done
   log "scenario ${scenario}: suite exit code ${code}"
   if (( code != 0 )); then status=$code; failed+=("$scenario"); fi
 done

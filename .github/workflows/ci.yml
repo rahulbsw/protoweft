@@ -8,9 +8,42 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  # Detects whether this change touches anything the Java build/tests depend on. Non-code PRs
+  # (dependency bumps to cargo/npm, docs, etc.) then report the required checks green without
+  # running the heavy Java jobs. Fail-safe: anything unexpected falls through to code=true.
+  changes:
+    name: Detect code changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.decide.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [[ "$EVENT" != "pull_request" ]]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          files="$(git diff --name-only "$BASE" "$HEAD" 2>/dev/null || echo __FALLBACK__)"
+          if printf '%s\n' "$files" | grep -qE '(\.java$|\.kts$|\.gradle$|^gradle/|^gradle\.properties$|^conformance/|^scripts/|^templates/|^jbang/|^protoweft-|^\.github/workflows/|^\.github/requirements/|__FALLBACK__)'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build and test (JDK ${{ matrix.java }})
+    needs: changes
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -18,28 +51,32 @@ jobs:
         java: ['17', '21']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.code == 'true'
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: needs.changes.outputs.code == 'true'
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
-      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        if: needs.changes.outputs.code == 'true'
       - name: Build
+        if: needs.changes.outputs.code == 'true'
         run: ./gradlew build --console=plain
       - name: Check that publishing works (unsigned, local)
-        if: matrix.java == '17'
+        if: needs.changes.outputs.code == 'true' && matrix.java == '17'
         run: ./gradlew publishToMavenLocal -Pversion=0.0.0-ci --console=plain
       - name: Check that every published POM is complete (Maven Central rejects dependencies without a version)
-        if: matrix.java == '17'
+        if: needs.changes.outputs.code == 'true' && matrix.java == '17'
         run: python3 scripts/release/check_poms.py ~/.m2/repository 0.0.0-ci
       - name: Build the starter templates against the local publication
-        if: matrix.java == '17'
+        if: needs.changes.outputs.code == 'true' && matrix.java == '17'
         run: |
           for t in templates/*/; do
             ./gradlew -p "$t" build --init-script "$PWD/templates/verify-with-maven-local.init.gradle.kts" \
               -PprotoweftVersion=0.0.0-ci --console=plain
           done
       - name: Upload test reports
-        if: failure()
+        if: always() && needs.changes.outputs.code == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-reports-jdk${{ matrix.java }}
@@ -47,15 +84,20 @@ jobs:
 
   argi-neutral:
     name: ARGI neutral adapter (pinned ARGI snapshot)
+    needs: changes
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.code == 'true'
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: needs.changes.outputs.code == 'true'
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        if: needs.changes.outputs.code == 'true'
       - name: Cache pinned ARGI snapshot
+        if: needs.changes.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -63,28 +105,36 @@ jobs:
             ~/.cache/protoweft/argi-src
           key: argi-${{ hashFiles('scripts/install-argi-snapshot.sh') }}
       - name: Install pinned ARGI (Spring-free modules) to mavenLocal
+        if: needs.changes.outputs.code == 'true'
         run: scripts/install-argi-snapshot.sh
       - name: Build protoweft-argi-neutral
+        if: needs.changes.outputs.code == 'true'
         run: ./gradlew -PargiSnapshot :protoweft-argi-neutral:build --console=plain
 
   fuzz:
     name: Fuzz untrusted-input parsers (Jazzer)
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.code == 'true'
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: needs.changes.outputs.code == 'true'
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        if: needs.changes.outputs.code == 'true'
       - name: Compile the fuzz tests
+        if: needs.changes.outputs.code == 'true'
         run: >-
           ./gradlew --console=plain :protoweft-rap:fuzzClasses :protoweft-utcp:fuzzClasses
           :protoweft-oauth:fuzzClasses :protoweft-discovery-embeddings:fuzzClasses :protoweft-agui:fuzzClasses
       # One fuzz test per Gradle run (Jazzer fuzzes a single test per JVM), each for
       # JAZZER_MAX_DURATION. --rerun keeps the build cache from replaying an earlier result.
       - name: Fuzz each target
+        if: needs.changes.outputs.code == 'true'
         env:
           JAZZER_FUZZ: '1'
           JAZZER_MAX_DURATION: 40s
@@ -111,7 +161,7 @@ jobs:
           done
           exit $status
       - name: Upload crashing inputs and reports
-        if: failure()
+        if: always() && needs.changes.outputs.code == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-findings
