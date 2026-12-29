@@ -4,6 +4,14 @@
       <verify-metadata>true</verify-metadata>
       <verify-signatures>true</verify-signatures>
       <keyring-format>armored</keyring-format>
+      <trusted-artifacts>
+         <!-- The ARGI snapshot is built locally from a commit-pinned source by
+              scripts/install-argi-snapshot.sh; it is never a published artifact. Its jars embed the
+              build JDK (Build-Jdk-Spec) and so are not reproducible by checksum across machines, and
+              protoweft-argi-neutral (its only consumer) is never published. Trust it by coordinate;
+              bump the version here together with ARGI_VERSION in install-argi-snapshot.sh. -->
+         <trust group="io.github.agentic-ai-java" version="2.1.0-RC2-SNAPSHOT" reason="Locally built from a pinned ARGI commit; not checksum-reproducible across build JDKs. protoweft-argi-neutral is never published."/>
+      </trusted-artifacts>
       <ignored-keys>
          <ignored-key id="6FD54E1F311B47E9" reason="Key couldn't be downloaded from any key server"/>
          <ignored-key id="95C15058A5EDA4F1" reason="Key couldn't be downloaded from any key server"/>
